@@ -80,6 +80,16 @@ async function _setVisible(table, id, current) {
     await loadAll();
 }
 function toggleRecVis(id)      { const x = recordings.find(r => r.id === id);  if (x) _setVisible('recordings', id, x.is_visible); }
+function sampleToggleHtml(id, isSample) {
+    return `<button class="vis-toggle ${isSample ? 'visible' : 'hidden'}" onclick="toggleRecSample('${id}')" title="${isSample ? 'Free preview sample — stays playable for a preview-access student. Click to turn off.' : 'Not a sample — locked for a preview-access student. Click to make it a free sample.'}">${isSample ? '★ Sample' : '☆ Sample'}</button>`;
+}
+async function toggleRecSample(id) {
+    const x = recordings.find(r => r.id === id);
+    if (!x) return;
+    const { error } = await db.from('recordings').update({ is_sample: !x.is_sample }).eq('id', id);
+    if (error) { alert(`Failed to update: ${error.message}`); return; }
+    await loadAll();
+}
 function toggleMaterialVis(id) { const x = materials.find(m => m.id === id);   if (x) _setVisible('materials', id, x.is_visible); }
 function toggleQuizVis(id)     { const x = quizzes.find(q => q.id === id);     if (x) _setVisible('quizzes', id, x.is_visible); }
 
@@ -117,7 +127,7 @@ async function initRoom(roomId, profile) {
                 <button class="btn btn-primary btn-sm" onclick="openRecModal('lecture')">+ Add Video Lecture</button>
             </div>
             <div class="panel"><table class="data-table">
-                <thead><tr><th>Title</th><th>Lecturer</th><th>Date</th><th>Duration</th><th>Visible</th><th>Actions</th></tr></thead>
+                <thead><tr><th>Title</th><th>Lecturer</th><th>Date</th><th>Duration</th><th>Visible</th><th>Free sample</th><th>Actions</th></tr></thead>
                 <tbody id="lecture-tbody"></tbody>
             </table></div>
         </div>
@@ -197,7 +207,7 @@ function switchTab(name) {
 
 async function loadAll() {
     const [rRes, mRes] = await Promise.all([
-        db.from('recordings').select('id, title, professor, recorded_date, aws_url, duration_seconds, kind, is_visible, order_index, created_at').eq('room_id', ROOM_ID).eq('kind', 'lecture').order('order_index', { ascending: true, nullsFirst: false }).order('created_at', { ascending: true }),
+        db.from('recordings').select('id, title, professor, recorded_date, aws_url, duration_seconds, kind, is_visible, is_sample, order_index, created_at').eq('room_id', ROOM_ID).eq('kind', 'lecture').order('order_index', { ascending: true, nullsFirst: false }).order('created_at', { ascending: true }),
         db.from('materials').select('id, title, type, storage_path, external_url, created_at, category, is_visible, order_index').eq('room_id', ROOM_ID).order('order_index', { ascending: true, nullsFirst: false }).order('created_at', { ascending: true })
     ]);
 
@@ -247,7 +257,7 @@ function flashMovedRow(id) {
 function renderRecordings(kind) {
     const tbody = document.getElementById(`${kind}-tbody`);
     const list = recordings.filter(r => r.kind === kind);
-    const colspan = 6;
+    const colspan = 7;
     if (list.length === 0) {
         const label = kind === 'zoom' ? 'recordings' : 'video lectures';
         tbody.innerHTML = `<tr><td colspan="${colspan}" class="loader">No ${label} yet.</td></tr>`;
@@ -261,6 +271,7 @@ function renderRecordings(kind) {
             <td>${formatDate(r.recorded_date)}</td>
             <td>${formatDuration(r.duration_seconds)}</td>
             <td>${visToggleHtml('toggleRecVis', r.id, r.is_visible)}</td>
+            <td>${sampleToggleHtml(r.id, r.is_sample)}</td>
             <td class="row-actions">
                 <a class="btn btn-ghost btn-sm" href="${escapeHtml(r.aws_url)}" target="_blank" rel="noopener">Preview</a>
                 <button class="btn btn-ghost btn-sm" onclick="openRecModal('${kind}', '${r.id}')">Edit</button>
@@ -337,6 +348,7 @@ function openRecModal(kind, id = null) {
         document.getElementById('rec-date').value = r.recorded_date || '';
         document.getElementById('rec-url').value = r.aws_url || '';
         document.getElementById('rec-duration').value = r.duration_seconds ? Math.round(r.duration_seconds / 60) : '';
+        document.getElementById('rec-sample').checked = !!r.is_sample;
     } else {
         document.getElementById('rec-modal-title').textContent = isLecture ? 'Add Video Lecture' : 'Add Recording';
         document.getElementById('rec-id').value = '';
@@ -345,6 +357,7 @@ function openRecModal(kind, id = null) {
         document.getElementById('rec-date').value = '';
         document.getElementById('rec-url').value = '';
         document.getElementById('rec-duration').value = '';
+        document.getElementById('rec-sample').checked = false;
     }
     openModal('rec-modal');
 }
@@ -366,7 +379,8 @@ async function saveRecording(e) {
         professor: document.getElementById('rec-professor').value.trim(),
         recorded_date: document.getElementById('rec-date').value,
         aws_url: document.getElementById('rec-url').value.trim(),
-        duration_seconds: durationMin ? parseInt(durationMin, 10) * 60 : null
+        duration_seconds: durationMin ? parseInt(durationMin, 10) * 60 : null,
+        is_sample: document.getElementById('rec-sample').checked
     };
 
     if (!payload.title || !payload.professor || !payload.recorded_date || !payload.aws_url) {

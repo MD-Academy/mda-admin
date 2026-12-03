@@ -9,6 +9,7 @@ let enrolledIds = new Set();
 let enrollExpiry = {};       // student_id -> per-enrollment expires_at (date string), only for students who have one set
 let enrollExpiryTarget = null;
 let attendanceTracked = {};  // student_id -> does THIS enrollment count for attendance/reminders here (default true)
+let accessLevel = {};        // student_id -> 'full' | 'preview' (browsing before enrolling; default 'full')
 let courseBulkSelected = new Set();   // student ids ticked for bulk attendance-tracked actions
 let stuMap = {};             // id -> student object (enrolled + search results)
 let allOtherCourses = [];    // [{id, name}] every course except this one — options for "assign also to"
@@ -177,19 +178,26 @@ async function loadData() {
     // Enrolment is superadmin-only. Load ONLY the enrolled students (the roster);
     // adding others is search-driven so the panel scales to thousands across schools.
     if (IS_SUPER) {
-        let enrRes = await db.from('course_enrollments').select('student_id, expires_at, attendance_tracked').eq('course_id', COURSE_ID);
+        let enrRes = await db.from('course_enrollments').select('student_id, expires_at, attendance_tracked, access_level').eq('course_id', COURSE_ID);
         if (enrRes.error) {
-            // attendance_tracked column doesn't exist yet (migration not applied) —
-            // fall back so the roster still loads; attendance_tracked just defaults true.
+            // access_level column doesn't exist yet (migration not applied) — fall back
+            // so the roster still loads; access_level just defaults to 'full'.
+            enrRes = await db.from('course_enrollments').select('student_id, expires_at, attendance_tracked').eq('course_id', COURSE_ID);
+        }
+        if (enrRes.error) {
+            // attendance_tracked column doesn't exist yet either — fall back further;
+            // attendance_tracked just defaults true.
             enrRes = await db.from('course_enrollments').select('student_id, expires_at').eq('course_id', COURSE_ID);
         }
         const ids = [...new Set((enrRes.data || []).map(r => r.student_id))];
         enrolledIds = new Set(ids);
         enrollExpiry = {};
         attendanceTracked = {};
+        accessLevel = {};
         (enrRes.data || []).forEach(r => {
             if (r.expires_at) enrollExpiry[r.student_id] = r.expires_at;
             attendanceTracked[r.student_id] = r.attendance_tracked !== false;
+            accessLevel[r.student_id] = r.access_level || 'full';
         });
         enrolledStudents = [];
 
@@ -433,6 +441,7 @@ function _studentRows(list) {
         const others = enrolled ? (crossEnroll[s.id] || []) : [];
         const assignable = enrolled ? allOtherCourses.filter(c => !others.some(o => o.course_id === c.id)) : [];
         const tracked = attendanceTracked[s.id] !== false;
+        const preview = enrolled && accessLevel[s.id] === 'preview';
         return `
             <div class="list-row">
                 ${enrolled ? `<input type="checkbox" class="bulk-check" style="margin-top:4px;width:16px;height:16px;cursor:pointer;" ${courseBulkSelected.has(s.id) ? 'checked' : ''} onchange="toggleBulkSelect('${s.id}', this.checked)" title="Select for bulk attendance actions">` : ''}
@@ -440,8 +449,9 @@ function _studentRows(list) {
                     <div class="lr-title">${escapeHtml(s.full_name || '—')}</div>
                     ${s.email ? `<div class="lr-sub">${escapeHtml(s.email)}</div>` : ''}
                     ${suspended ? '<div class="lr-sub" style="color:var(--red)">Suspended</div>' : ''}
-                    ${enrolled ? `<div class="lr-sub">${exp ? `Access to this course expires ${escapeHtml(exp)}` : 'No personal expiry on this course'}</div>` : ''}
+                    ${enrolled && !preview ? `<div class="lr-sub">${exp ? `Access to this course expires ${escapeHtml(exp)}` : 'No personal expiry on this course'}</div>` : ''}
                     ${enrolled && !tracked ? `<div class="lr-sub" style="margin-top:3px;"><span class="badge badge-blue">Access only — excluded from attendance &amp; reminders here</span></div>` : ''}
+                    ${preview ? `<div class="lr-sub" style="margin-top:3px;"><span class="badge badge-blue">Preview only — browsing before enrolling, can’t open real content</span></div>` : ''}
                     ${others.length ? `<div class="lr-sub" style="margin-top:3px;">Also enrolled in: ${others.map(o => `<span class="badge badge-blue" style="margin:1px 3px 1px 0;">${escapeHtml(o.name)}</span>`).join('')}</div>` : ''}
                 </div>
                 <div class="lr-actions">
@@ -449,9 +459,13 @@ function _studentRows(list) {
                         <option value="">Assign also to…</option>
                         ${assignable.map(c => `<option value="${c.id}">${escapeHtml(c.name)}</option>`).join('')}
                     </select>` : ''}
-                    ${enrolled ? `<button class="btn btn-ghost btn-sm" onclick="toggleAttendanceTracked('${s.id}')" title="Toggle whether this enrollment counts toward THIS course's attendance sheet and attendance reminder emails">${tracked ? 'Exclude from attendance' : 'Include in attendance'}</button>` : ''}
-                    ${enrolled ? `<button class="btn btn-ghost btn-sm" onclick="openEnrollExpiry('${s.id}')">${exp ? 'Change expiry' : 'Set expiry'}</button>` : ''}
-                    <button class="btn btn-sm ${enrolled ? 'btn-danger' : 'btn-primary'}" onclick="toggleEnroll('${s.id}')">${enrolled ? 'Remove' : 'Enrol'}</button>
+                    ${enrolled ? `<button class="btn btn-sm ${preview ? 'btn-primary' : 'btn-ghost'}" onclick="setAccessLevel('${s.id}', '${preview ? 'full' : 'preview'}')" title="${preview ? 'She paid — give her normal full access on this same enrollment' : 'Switch this existing enrollment to preview-only — locked content, no new enrollment needed'}">${preview ? 'Upgrade to full access' : 'Switch to Preview'}</button>` : ''}
+                    ${enrolled && !preview ? `<button class="btn btn-ghost btn-sm" onclick="toggleAttendanceTracked('${s.id}')" title="Toggle whether this enrollment counts toward THIS course's attendance sheet and attendance reminder emails">${tracked ? 'Exclude from attendance' : 'Include in attendance'}</button>` : ''}
+                    ${enrolled && !preview ? `<button class="btn btn-ghost btn-sm" onclick="openEnrollExpiry('${s.id}')">${exp ? 'Change expiry' : 'Set expiry'}</button>` : ''}
+                    ${enrolled
+                        ? `<button class="btn btn-sm btn-danger" onclick="toggleEnroll('${s.id}')">Remove</button>`
+                        : `<button class="btn btn-sm btn-ghost" onclick="enrolPreview('${s.id}')" title="She can see this course's subjects/exams/lectures, faded and locked, before buying">Enrol (Preview)</button>
+                           <button class="btn btn-sm btn-primary" onclick="toggleEnroll('${s.id}')">Enrol</button>`}
                 </div>
             </div>`;
     }).join('')}</div>`;
@@ -612,10 +626,45 @@ async function toggleEnroll(studentId) {
         const { error } = await db.from('course_enrollments').insert({ course_id: COURSE_ID, student_id: studentId });
         if (error) { alert(`Failed: ${error.message}`); return; }
         enrolledIds.add(studentId);
+        accessLevel[studentId] = 'full';
         if (stuMap[studentId] && !enrolledStudents.some(s => s.id === studentId)) enrolledStudents.push(stuMap[studentId]);
     }
     document.getElementById('enrolled-count').textContent = enrolledIds.size;
     // Refresh: if a search is active, re-render results (button labels flip); else show roster.
+    if ((document.getElementById('student-search')?.value || '').trim()) runStudentSearch();
+    else renderStudents();
+}
+
+// Enrol someone who's considering this course but hasn't bought it yet. She'll see
+// the course's subjects/exams/lectures (faded, locked) but can't open real content —
+// same as every other student's enrollment for attendance/grading purposes otherwise,
+// except it's never counted toward attendance (same convention as access-only
+// cross-enrollments) since she never actually attends.
+async function enrolPreview(studentId) {
+    const { error } = await db.from('course_enrollments')
+        .insert({ course_id: COURSE_ID, student_id: studentId, access_level: 'preview', attendance_tracked: false });
+    if (error) { alert(`Failed: ${error.message}`); return; }
+    enrolledIds.add(studentId);
+    accessLevel[studentId] = 'preview';
+    attendanceTracked[studentId] = false;
+    if (stuMap[studentId] && !enrolledStudents.some(s => s.id === studentId)) enrolledStudents.push(stuMap[studentId]);
+    document.getElementById('enrolled-count').textContent = enrolledIds.size;
+    if ((document.getElementById('student-search')?.value || '').trim()) runStudentSearch();
+    else renderStudents();
+}
+
+// Flip an EXISTING enrollment's access level, either direction, any time — she
+// paid (preview → full), or you enrolled her full by mistake / want to pull her
+// back to browsing-only (full → preview). Same enrollment row either way, no
+// re-enrolling, no unenroll/re-enrol dance. attendance_tracked follows the same
+// convention used everywhere else here: preview never counts toward attendance;
+// going to full re-enables it.
+async function setAccessLevel(studentId, level) {
+    const { error } = await db.from('course_enrollments')
+        .update({ access_level: level, attendance_tracked: level === 'full' }).eq('course_id', COURSE_ID).eq('student_id', studentId);
+    if (error) { alert(`Failed: ${error.message}`); return; }
+    accessLevel[studentId] = level;
+    attendanceTracked[studentId] = level === 'full';
     if ((document.getElementById('student-search')?.value || '').trim()) runStudentSearch();
     else renderStudents();
 }
