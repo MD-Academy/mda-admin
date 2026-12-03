@@ -208,10 +208,18 @@ function switchTab(name) {
 }
 
 async function loadAll() {
-    const [rRes, mRes] = await Promise.all([
+    let [rRes, mRes] = await Promise.all([
         db.from('recordings').select('id, title, professor, recorded_date, aws_url, duration_seconds, kind, is_visible, is_sample, order_index, created_at').eq('room_id', ROOM_ID).eq('kind', 'lecture').order('order_index', { ascending: true, nullsFirst: false }).order('created_at', { ascending: true }),
         db.from('materials').select('id, title, type, storage_path, external_url, created_at, category, is_visible, is_sample, order_index').eq('room_id', ROOM_ID).order('order_index', { ascending: true, nullsFirst: false }).order('created_at', { ascending: true })
     ]);
+    // is_sample is a brand new column — if the migration hasn't been run in this
+    // DB yet, the select above errors out entirely and would otherwise silently
+    // render as "nothing here" instead of what's actually there. Fall back to the
+    // query without it rather than losing the whole list.
+    if (rRes.error) rRes = await db.from('recordings').select('id, title, professor, recorded_date, aws_url, duration_seconds, kind, is_visible, order_index, created_at').eq('room_id', ROOM_ID).eq('kind', 'lecture').order('order_index', { ascending: true, nullsFirst: false }).order('created_at', { ascending: true });
+    if (mRes.error) mRes = await db.from('materials').select('id, title, type, storage_path, external_url, created_at, category, is_visible, order_index').eq('room_id', ROOM_ID).order('order_index', { ascending: true, nullsFirst: false }).order('created_at', { ascending: true });
+    if (rRes.error) console.error('[subject] recordings failed to load:', rRes.error);
+    if (mRes.error) console.error('[subject] materials failed to load:', mRes.error);
 
     recordings = rRes.data || [];
     materials = mRes.data || [];
