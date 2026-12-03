@@ -80,16 +80,18 @@ async function _setVisible(table, id, current) {
     await loadAll();
 }
 function toggleRecVis(id)      { const x = recordings.find(r => r.id === id);  if (x) _setVisible('recordings', id, x.is_visible); }
-function sampleToggleHtml(id, isSample) {
-    return `<button class="vis-toggle ${isSample ? 'visible' : 'hidden'}" onclick="toggleRecSample('${id}')" title="${isSample ? 'Free preview sample — stays playable for a preview-access student. Click to turn off.' : 'Not a sample — locked for a preview-access student. Click to make it a free sample.'}">${isSample ? '★ Sample' : '☆ Sample'}</button>`;
+function sampleToggleHtml(id, isSample, fnName) {
+    return `<button class="vis-toggle ${isSample ? 'visible' : 'hidden'}" onclick="${fnName}('${id}')" title="${isSample ? 'Free preview sample — stays open for a preview-access student. Click to turn off.' : 'Not a sample — locked for a preview-access student. Click to make it a free sample.'}">${isSample ? '★ Sample' : '☆ Sample'}</button>`;
 }
-async function toggleRecSample(id) {
-    const x = recordings.find(r => r.id === id);
+async function _setSample(table, list, id) {
+    const x = list.find(r => r.id === id);
     if (!x) return;
-    const { error } = await db.from('recordings').update({ is_sample: !x.is_sample }).eq('id', id);
+    const { error } = await db.from(table).update({ is_sample: !x.is_sample }).eq('id', id);
     if (error) { alert(`Failed to update: ${error.message}`); return; }
     await loadAll();
 }
+async function toggleRecSample(id)      { await _setSample('recordings', recordings, id); }
+async function toggleMaterialSample(id) { await _setSample('materials', materials, id); }
 function toggleMaterialVis(id) { const x = materials.find(m => m.id === id);   if (x) _setVisible('materials', id, x.is_visible); }
 function toggleQuizVis(id)     { const x = quizzes.find(q => q.id === id);     if (x) _setVisible('quizzes', id, x.is_visible); }
 
@@ -141,7 +143,7 @@ async function initRoom(roomId, profile) {
                 </div>
             </div>
             <div class="panel"><table class="data-table">
-                <thead><tr><th>Title</th><th>Type</th><th>Uploaded</th><th>Visible</th><th>Actions</th></tr></thead>
+                <thead><tr><th>Title</th><th>Type</th><th>Uploaded</th><th>Visible</th><th>Free sample</th><th>Actions</th></tr></thead>
                 <tbody id="materials-tbody"></tbody>
             </table></div>
         </div>
@@ -153,7 +155,7 @@ async function initRoom(roomId, profile) {
             </div>
             <p class="hint" style="margin:-6px 0 16px;">Extra summaries, study plans or recommendations. Accepts PDF, TXT, JPG, PNG.</p>
             <div class="panel"><table class="data-table">
-                <thead><tr><th>Title</th><th>Type</th><th>Uploaded</th><th>Visible</th><th>Actions</th></tr></thead>
+                <thead><tr><th>Title</th><th>Type</th><th>Uploaded</th><th>Visible</th><th>Free sample</th><th>Actions</th></tr></thead>
                 <tbody id="notes-tbody"></tbody>
             </table></div>
         </div>
@@ -208,7 +210,7 @@ function switchTab(name) {
 async function loadAll() {
     const [rRes, mRes] = await Promise.all([
         db.from('recordings').select('id, title, professor, recorded_date, aws_url, duration_seconds, kind, is_visible, is_sample, order_index, created_at').eq('room_id', ROOM_ID).eq('kind', 'lecture').order('order_index', { ascending: true, nullsFirst: false }).order('created_at', { ascending: true }),
-        db.from('materials').select('id, title, type, storage_path, external_url, created_at, category, is_visible, order_index').eq('room_id', ROOM_ID).order('order_index', { ascending: true, nullsFirst: false }).order('created_at', { ascending: true })
+        db.from('materials').select('id, title, type, storage_path, external_url, created_at, category, is_visible, is_sample, order_index').eq('room_id', ROOM_ID).order('order_index', { ascending: true, nullsFirst: false }).order('created_at', { ascending: true })
     ]);
 
     recordings = rRes.data || [];
@@ -271,7 +273,7 @@ function renderRecordings(kind) {
             <td>${formatDate(r.recorded_date)}</td>
             <td>${formatDuration(r.duration_seconds)}</td>
             <td>${visToggleHtml('toggleRecVis', r.id, r.is_visible)}</td>
-            <td>${sampleToggleHtml(r.id, r.is_sample)}</td>
+            <td>${sampleToggleHtml(r.id, r.is_sample, 'toggleRecSample')}</td>
             <td class="row-actions">
                 <a class="btn btn-ghost btn-sm" href="${escapeHtml(r.aws_url)}" target="_blank" rel="noopener">Preview</a>
                 <button class="btn btn-ghost btn-sm" onclick="openRecModal('${kind}', '${r.id}')">Edit</button>
@@ -431,6 +433,7 @@ function materialRowHtml(m) {
             <td><span class="badge badge-blue">${escapeHtml((m.type || 'file').toUpperCase())}</span></td>
             <td>${formatDate(m.created_at)}</td>
             <td>${visToggleHtml('toggleMaterialVis', m.id, m.is_visible)}</td>
+            <td>${sampleToggleHtml(m.id, m.is_sample, 'toggleMaterialSample')}</td>
             <td class="row-actions">
                 <button class="btn btn-ghost btn-sm" onclick="previewMaterial('${m.id}', this)">Preview</button>
                 <button class="btn btn-ghost btn-sm" onclick="openMaterialEdit('${m.id}')">Edit</button>
@@ -444,7 +447,7 @@ function renderMaterials() {
     const list = materials.filter(m => matCategory(m) === 'material');
     tbody.innerHTML = list.length
         ? list.map(m => materialRowHtml(m)).join('')
-        : `<tr><td colspan="5" class="loader">No presentations yet.</td></tr>`;
+        : `<tr><td colspan="6" class="loader">No presentations yet.</td></tr>`;
 }
 
 function renderNotes() {
@@ -452,7 +455,7 @@ function renderNotes() {
     const list = materials.filter(m => matCategory(m) === 'note');
     tbody.innerHTML = list.length
         ? list.map(m => materialRowHtml(m)).join('')
-        : `<tr><td colspan="5" class="loader">No notes yet.</td></tr>`;
+        : `<tr><td colspan="6" class="loader">No notes yet.</td></tr>`;
 }
 
 // Drag-to-reorder materials/notes — one listener setup reused for both tables
@@ -670,6 +673,7 @@ function openMaterialEdit(id) {
     document.getElementById('medit-alert').style.display = 'none';
     document.getElementById('medit-id').value = m.id;
     document.getElementById('medit-title').value = m.title || '';
+    document.getElementById('medit-sample').checked = !!m.is_sample;
     openModal('medit-modal');
 }
 
@@ -681,7 +685,8 @@ async function saveMaterialEdit(e) {
 
     const id = document.getElementById('medit-id').value;
     const payload = {
-        title: document.getElementById('medit-title').value.trim()
+        title: document.getElementById('medit-title').value.trim(),
+        is_sample: document.getElementById('medit-sample').checked
     };
     if (!payload.title) { showModalAlert(alert, 'Title is required.', 'error'); return; }
     if (!ensureSafe(alert, [['Title', payload.title]])) return;
