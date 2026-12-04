@@ -4,7 +4,8 @@
 let allStudents = [];          // the current page of rows
 let selectedIds = new Set();
 let courseMap = {};            // course_id -> name
-let studentCourses = {};       // student_id -> [course names] (current page)
+let studentCourses = {};       // student_id -> [{name, access_level}] (current page)
+let studentEnrollRows = {};    // student_id -> [{course_id, access_level}] (current page)
 let currentPage = 1;
 let pageSize = 25;
 let totalCount = 0;
@@ -12,6 +13,7 @@ let searchQuery = '';
 let courseFilter = '';
 let searchTimer = null;
 let EMAIL_COL = true;          // falls back to false if the profiles.email migration isn't applied yet
+let ACCESS_LEVEL_COL = true;   // falls back to false if the course_enrollments.access_level migration isn't applied yet
 
 // A round avatar for a student: their profile photo, or their initials if none.
 function studentAvatar(s) {
@@ -51,6 +53,7 @@ function handleMoreAction(sel, id) {
     sel.value = '';
     if (val === 'activity') openActivity(id);
     else if (val === 'notices') openNotices(id);
+    else if (val === 'accesslevel') toggleAccessLevel(id);
     else if (val === 'toggle') toggleStatus(id);
     else if (val === 'resetmfa') resetMfa(id);
     else if (val === 'delete') deleteStudent(id);
@@ -161,14 +164,21 @@ async function loadStudents() {
 
     // Fetch the enrolled course(s) for just this page of students (<=100 ids, safe).
     studentCourses = {};
+    studentEnrollRows = {};
     const ids = allStudents.map(s => s.id);
     if (ids.length) {
-        const { data: enr, error: cErr } = await db
-            .from('course_enrollments').select('student_id, course_id').in('student_id', ids);
+        const enrCols = ACCESS_LEVEL_COL ? 'student_id, course_id, access_level' : 'student_id, course_id';
+        let { data: enr, error: cErr } = await db.from('course_enrollments').select(enrCols).in('student_id', ids);
+        if (cErr && ACCESS_LEVEL_COL && /access_level/i.test(cErr.message || '')) {
+            ACCESS_LEVEL_COL = false;
+            ({ data: enr, error: cErr } = await db.from('course_enrollments').select('student_id, course_id').in('student_id', ids));
+        }
         if (cErr) console.error('[students] could not load enrolments:', cErr);
         (enr || []).forEach(e => {
             const nm = courseMap[e.course_id] || 'Course';
-            (studentCourses[e.student_id] = studentCourses[e.student_id] || []).push(nm);
+            const lvl = e.access_level || 'full';
+            (studentCourses[e.student_id] = studentCourses[e.student_id] || []).push({ name: nm, access_level: lvl });
+            (studentEnrollRows[e.student_id] = studentEnrollRows[e.student_id] || []).push({ course_id: e.course_id, access_level: lvl });
         });
     }
 
@@ -213,12 +223,17 @@ function renderStudents(students) {
     const today = new Date(); today.setHours(0,0,0,0);
 
     tbody.innerHTML = students.map(s => {
+        const levels = studentEnrollRows[s.id] || [];
+        const isAllPreview = levels.length > 0 && levels.every(r => r.access_level === 'preview');
+
         let statusBadge;
         const expired = s.expiry_date && new Date(s.expiry_date) < today;
         if (s.status === 'suspended') {
-            statusBadge = `<span class="badge badge-red">Suspended</span>`;
+            statusBadge = `<span class="badge badge-red">Blocked</span>`;
         } else if (expired) {
             statusBadge = `<span class="badge badge-amber">Expired</span>`;
+        } else if (isAllPreview) {
+            statusBadge = `<span class="badge badge-orange">Preview mode</span>`;
         } else {
             statusBadge = `<span class="badge badge-green">Active</span>`;
         }
@@ -226,7 +241,7 @@ function renderStudents(students) {
         const expiryText = s.expiry_date ? formatDate(s.expiry_date) : 'No expiry';
         const courses = studentCourses[s.id] || [];
         const courseCell = courses.length
-            ? courses.map(c => `<span class="badge badge-blue" style="margin:2px 4px 2px 0;">${escapeHtml(c)}</span>`).join('')
+            ? courses.map(c => `<span class="badge ${c.access_level === 'preview' ? 'badge-orange' : 'badge-blue'}" style="margin:2px 4px 2px 0;" title="${c.access_level === 'preview' ? 'Preview access' : 'Full access'}">${escapeHtml(c.name)}${c.access_level === 'preview' ? ' · Preview' : ''}</span>`).join('')
             : '<span style="color:var(--text-muted);">— none —</span>';
 
         return `
@@ -246,6 +261,7 @@ function renderStudents(students) {
                             <option value="">More ▾</option>
                             <option value="activity">Activity</option>
                             <option value="notices">Notices</option>
+                            ${levels.length ? `<option value="accesslevel">${isAllPreview ? 'Switch to full access' : 'Switch to preview'}</option>` : ''}
                             <option value="toggle">${s.status === 'suspended' ? 'Activate' : 'Block'}</option>
                             <option value="resetmfa">Reset 2FA</option>
                             <option value="delete">Delete</option>
@@ -760,6 +776,20 @@ async function toggleStatus(id) {
     } catch (err) {
         alert(`Failed to update status: ${err.message}`);
     }
+}
+
+// ── PREVIEW / FULL ACCESS (every enrollment at once — same flip as the
+// per-course roster toggle, for when it's quicker to do it from here) ──
+async function toggleAccessLevel(id) {
+    const rows = studentEnrollRows[id] || [];
+    if (!rows.length) { alert('This student is not enrolled in any course yet.'); return; }
+    const isAllPreview = rows.every(r => r.access_level === 'preview');
+    const newLevel = isAllPreview ? 'full' : 'preview';
+    const { error } = await db.from('course_enrollments')
+        .update({ access_level: newLevel, attendance_tracked: newLevel === 'full' })
+        .eq('student_id', id);
+    if (error) { alert(`Failed to update access: ${error.message}`); return; }
+    loadStudents();
 }
 
 // ── RESET PASSWORD ──
