@@ -448,10 +448,10 @@ function _studentRows(list) {
                 <div class="lr-body">
                     <div class="lr-title">${escapeHtml(s.full_name || '—')}</div>
                     ${s.email ? `<div class="lr-sub">${escapeHtml(s.email)}</div>` : ''}
-                    ${suspended ? '<div class="lr-sub" style="color:var(--red)">Suspended</div>' : ''}
+                    ${suspended ? '<div class="lr-sub" style="margin-top:3px;"><span class="badge badge-red">Blocked</span></div>' : ''}
                     ${enrolled && !preview ? `<div class="lr-sub">${exp ? `Access to this course expires ${escapeHtml(exp)}` : 'No personal expiry on this course'}</div>` : ''}
                     ${enrolled && !tracked ? `<div class="lr-sub" style="margin-top:3px;"><span class="badge badge-blue">Access only — excluded from attendance &amp; reminders here</span></div>` : ''}
-                    ${preview ? `<div class="lr-sub" style="margin-top:3px;"><span class="badge badge-blue">Preview only — browsing before enrolling, can’t open real content</span></div>` : ''}
+                    ${preview ? `<div class="lr-sub" style="margin-top:3px;"><span class="badge badge-orange">Preview only — browsing before enrolling, can’t open real content</span></div>` : ''}
                     ${others.length ? `<div class="lr-sub" style="margin-top:3px;">Also enrolled in: ${others.map(o => `<span class="badge badge-blue" style="margin:1px 3px 1px 0;">${escapeHtml(o.name)}</span>`).join('')}</div>` : ''}
                 </div>
                 <div class="lr-actions">
